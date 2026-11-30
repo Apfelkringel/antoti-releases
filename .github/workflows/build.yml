@@ -168,6 +168,18 @@ jobs:
         working-directory: antoti
         run: python scripts/build_posix_package.py
 
+      - name: Kleine Updates beschreiben (macOS, Linux)
+        if: matrix.platform != 'windows-x86_64'
+        working-directory: antoti
+        run: |
+          # Index und Pack neben dem Installer; ältere Stände von antoti haben das Skript noch nicht.
+          if [ -f scripts/build_update_files.py ]; then
+            for file in build/installer/Antoti-*.dmg build/installer/Antoti-*.tar.gz; do
+              [ -e "$file" ] && python scripts/build_update_files.py "$file"
+            done
+          fi
+          true
+
       - name: Signatur prüfen (macOS)
         if: matrix.platform == 'darwin-arm64'
         working-directory: antoti/build/installer
