@@ -163,10 +163,71 @@ jobs:
         working-directory: antoti
         run: python scripts/build_windows_installer.py
 
+      - name: Kleines Update prüfen (Windows)
+        if: matrix.platform == 'windows-x86_64'
+        working-directory: antoti
+        shell: bash
+        run: |
+          # Installiert den Installer, setzt das kleine Update aus dem Programm und dem Pack zusammen, deinstalliert und
+          # installiert aus dem Baum. Beide Male muss jede Datei des Pakets im Programm die aus dem Index sein; was
+          # Antoti nach dem Start selbst anlegt (__pycache__), zählt nicht. Ältere Stände haben keinen Baum.
+          ls build/installer/Antoti-Setup-*.files > /dev/null 2>&1 || exit 0
+          python - <<'EOF'
+          import glob, hashlib, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "src")
+          from antoti import update_files
+          from antoti.update_install import TREE_SETUP
+
+          setup = Path(glob.glob("build/installer/Antoti-Setup-*.exe")[0])
+          index = update_files.read_index(setup.with_suffix(".files").read_bytes())
+          pack = setup.with_suffix(".pack").read_bytes()
+          program = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Antoti"
+          temp = Path(os.environ["RUNNER_TEMP"])
+          wanted = {entry.path[len("package/"):]: entry.sha256 for entry in index.files if entry.path.startswith("package/")}
+          wanted["update/" + TREE_SETUP] = next(entry.sha256 for entry in index.files if entry.path == TREE_SETUP)
+
+          def install(exe, log):
+              subprocess.run([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/MODE=server",
+                              "/LOG=%s" % (temp / log)], check=True, timeout=1200)
+
+          def differ(names):
+              def sha(path):
+                  return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+              return sorted(name for name in names if sha(program / name) != wanted[name])
+
+          install(setup, "ganz.log")
+          whole = differ(name for name in wanted if not name.startswith("update/"))
+          print("Installer: %d Dateien des Pakets, %d anders als im Index: %s" % (len(wanted) - 1, len(whole), whole[:10]))
+          loaded = update_files.assemble(index, lambda start, end: pack[start:end], [(program, "package")], temp / "tree")
+          print("Aus dem installierten Programm zusammengesetzt, geladen: %d von %d Bytes" % (loaded, len(pack)))
+          subprocess.run([str(program / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True,
+                         timeout=1200)
+          if any(program.rglob("*.py")):
+              sys.exit("Nach dem Deinstallieren liegt noch Code im Programmordner.")
+          install(temp / "tree" / TREE_SETUP, "klein.log")
+          small = differ(wanted)
+          print("Kleines Update: %d Dateien, %d anders als im Index: %s" % (len(wanted), len(small), small[:10]))
+          if whole or small or len(wanted) < 1000:
+              sys.exit("Das kleine Update installiert nicht dasselbe wie der Installer.")
+          EOF
+
       - name: Installer bauen (macOS, Linux)
         if: matrix.platform != 'windows-x86_64'
         working-directory: antoti
         run: python scripts/build_posix_package.py
+
+      - name: Kleine Updates beschreiben (macOS, Linux)
+        if: matrix.platform != 'windows-x86_64'
+        working-directory: antoti
+        run: |
+          # Index und Pack neben dem Installer; ältere Stände von antoti haben das Skript noch nicht.
+          if [ -f scripts/build_update_files.py ]; then
+            for file in build/installer/Antoti-*.dmg build/installer/Antoti-*.tar.gz; do
+              [ -e "$file" ] && python scripts/build_update_files.py "$file"
+            done
+          fi
+          true
 
       - name: Signatur prüfen (macOS)
         if: matrix.platform == 'darwin-arm64'
